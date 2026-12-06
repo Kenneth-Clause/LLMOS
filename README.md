@@ -118,3 +118,10 @@ To give the remote laptop full access to its open desktop's default microphone, 
    ```powershell
    ssh <remote-host> "powershell -NoProfile -ExecutionPolicy Bypass -File C:\path\to\LLMOS\scripts\launch_interactive_session.ps1 -Stop"
    ```
+
+## Self-Rewriting & Repo Cross-Sync
+
+`neuro-os` supports Claude-driven, test-gated self-modification (`runtime/core/self_modify.py`) and GitHub-backed cross-sync (`runtime/core/repo_sync.py`):
+- **Safety Gates:** Edits are restricted to `runtime/`, `scripts/`, `tests/`, and `kernel/src/`, pre-scanned for API keys/tokens/local paths before touching disk, and verified by `pytest` (plus `cargo test` when `kernel/` is edited) with automatic rollback on failure.
+- **Branch Isolation:** By default, verified self-rewrites commit and push to `self/YYYYMMDD-HHMMSS` branches on GitHub rather than overwriting `main` unchecked.
+- **PC Sync Helper:** Run `.\scripts\cross_sync.ps1` on your main PC to fast-forward `main` and list any `origin/self/*` branches created by the remote node.

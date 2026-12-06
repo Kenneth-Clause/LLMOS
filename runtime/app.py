@@ -15,7 +15,9 @@ from pydantic import BaseModel
 from runtime.config import RuntimeConfig
 from runtime.core.claude_bridge import ClaudeBridge, ClaudeConfig
 from runtime.core.qwen_client import QwenClient, QwenConfig
+from runtime.core.repo_sync import RepoSync
 from runtime.core.router import Gear, SalienceRouter
+from runtime.core.self_modify import SelfModifier
 from runtime.memory.decay_daemon import DecayConfig, DecayDaemon
 from runtime.memory.vector_store import MemoryRecord, MemoryStore
 from runtime.sensory.ears import EarsConfig, EarsSensor, TranscriptEvent
@@ -58,6 +60,22 @@ class SensoryControlIn(BaseModel):
     mic_enabled: bool | None = None
     camera_enabled: bool | None = None
     tts_enabled: bool | None = None
+
+
+class RepoSyncIn(BaseModel):
+    action: str = "pull"
+    branch: str = "main"
+
+
+class SelfRewriteIn(BaseModel):
+    goal: str
+    target_files: list[str]
+    context_notes: str = ""
+    dry_run: bool = True
+    run_tests: bool = True
+    commit: bool = True
+    push: bool = True
+    branch: str | None = None
 
 
 def _record_to_dict(rec: MemoryRecord) -> dict[str, Any]:
@@ -116,6 +134,9 @@ def create_app(
     )
     qwen = QwenClient(QwenConfig(base_url=cfg.qwen_base_url, model=cfg.qwen_model))
     claude = ClaudeBridge(ClaudeConfig(api_key=cfg.anthropic_api_key, model=cfg.claude_model))
+    repo_root = Path.cwd()
+    repo_sync = RepoSync(repo_root)
+    self_modifier = SelfModifier(repo_root, claude, repo_sync)
     telemetry = TelemetryHub(poll_interval_sec=1.0)
     barge_in_event = asyncio.Event()
 
@@ -267,6 +288,8 @@ def create_app(
     app.state.store = store
     app.state.decay = decay
     app.state.router = router
+    app.state.repo_sync = repo_sync
+    app.state.self_modifier = self_modifier
     app.state.telemetry = telemetry
     app.state.ears = ears
     app.state.eyes = eyes
@@ -456,5 +479,43 @@ def create_app(
             "summary": report.summary,
             "dry_run": report.dry_run,
         }
+
+    @app.get("/repo/status")
+    async def repo_status() -> dict[str, Any]:
+        return repo_sync.status()
+
+    @app.post("/repo/sync")
+    async def run_repo_sync(body: RepoSyncIn) -> dict[str, Any]:
+        if body.action == "status":
+            return repo_sync.status()
+        res = await asyncio.to_thread(repo_sync.pull, branch=body.branch)
+        telemetry.emit("repo.sync", f"{res.action}: {res.message}", asdict(res))
+        return asdict(res)
+
+    @app.post("/self/rewrite")
+    async def run_self_rewrite(body: SelfRewriteIn) -> dict[str, Any]:
+        res = await self_modifier.rewrite(
+            body.goal,
+            body.target_files,
+            context_notes=body.context_notes,
+            dry_run=body.dry_run,
+            run_tests=body.run_tests,
+            commit=body.commit,
+            push=body.push,
+            target_branch=body.branch,
+        )
+        telemetry.emit(
+            "self.rewrite",
+            f"ok={res.ok} dry_run={res.dry_run} files={res.applied_files} branch={res.branch}",
+            asdict(res),
+        )
+        if res.ok and not res.dry_run:
+            store.add_episode(
+                "self_modify",
+                f"Self-rewrite ({res.branch} {res.commit_sha}): {res.summary or body.goal}",
+                salience=0.92,
+                metadata={"files": res.applied_files, "pushed": res.pushed},
+            )
+        return asdict(res)
 
     return app

@@ -265,6 +265,29 @@
       <div id="memoryList" class="log-list"></div>
     </section>
 
+    <!-- Self-Rewriting & Repo Cross-Sync -->
+    <section class="panel" style="grid-column: 1 / -1;">
+      <h2>Self-Rewrite (Claude) &amp; Repo Cross-Sync</h2>
+      <div class="row" style="justify-content: space-between;">
+        <div id="gitStatus" style="font-size:0.82rem;color:var(--muted);">Git: loading...</div>
+        <div class="row">
+          <button onclick="loadRepoStatus()">Refresh Git</button>
+          <button onclick="pullRepo()">Pull from GitHub</button>
+        </div>
+      </div>
+      <div class="row">
+        <input id="rwFiles" type="text" value="runtime/memory/vector_store.py" placeholder="Comma-separated relative paths (runtime/..., scripts/..., tests/..., kernel/src/...)" style="flex:2;" />
+        <select id="rwBranch" style="width:auto;">
+          <option value="">Branch: self/auto</option>
+          <option value="main">Branch: main</option>
+        </select>
+        <label class="chk"><input type="checkbox" id="rwDryRun" checked /> Dry Run</label>
+        <button class="primary" onclick="runSelfRewrite()">Run Self-Rewrite</button>
+      </div>
+      <textarea id="rwGoal" placeholder="Describe the code change or improvement for Claude to propose, test, scrub, commit, and push..."></textarea>
+      <div id="rwResult" class="reply-box">No self-rewrite executed yet.</div>
+    </section>
+
     <!-- Live Event Stream -->
     <section class="panel" style="grid-column: 1 / -1;">
       <h2>Live Event Stream</h2>
@@ -486,6 +509,50 @@
       }
     }
 
+    async function loadRepoStatus() {
+      const res = await fetch("/repo/status");
+      const st = await res.json();
+      const el = document.getElementById("gitStatus");
+      if (!st.is_git_repo) {
+        el.textContent = "Git: not initialized in current working directory";
+        return;
+      }
+      const dirty = (st.dirty_files || []).length;
+      const branches = (st.self_branches || []).join(", ") || "none";
+      el.textContent = `Branch: ${st.branch} @ ${st.head_sha} | Dirty: ${dirty} | Ahead/Behind: ${st.ahead}/${st.behind} | Self branches: ${branches}`;
+    }
+
+    async function pullRepo() {
+      document.getElementById("rwResult").textContent = "Pulling from GitHub...";
+      const res = await fetch("/repo/sync", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "pull", branch: "main" }),
+      });
+      const data = await res.json();
+      document.getElementById("rwResult").textContent = JSON.stringify(data, null, 2);
+      await loadRepoStatus();
+    }
+
+    async function runSelfRewrite() {
+      const goal = document.getElementById("rwGoal").value.trim();
+      const filesRaw = document.getElementById("rwFiles").value;
+      const target_files = filesRaw.split(",").map(s => s.trim()).filter(Boolean);
+      if (!goal || target_files.length === 0) return;
+      const dry_run = document.getElementById("rwDryRun").checked;
+      const branchVal = document.getElementById("rwBranch").value || null;
+      document.getElementById("rwResult").textContent = "Claude is proposing, testing, and scrubbing patches...";
+      const res = await fetch("/self/rewrite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ goal, target_files, dry_run, branch: branchVal, run_tests: true, commit: true, push: true }),
+      });
+      const data = await res.json();
+      document.getElementById("rwResult").textContent = JSON.stringify(data, null, 2);
+      await loadRepoStatus();
+      await loadMemory();
+    }
+
     function connectWs() {
       const proto = location.protocol === "https:" ? "wss" : "ws";
       const ws = new WebSocket(`${proto}://${location.host}/ws/telemetry`);
@@ -512,6 +579,7 @@
           (payload.events || []).forEach(appendEvent);
           refreshFrameImage();
           loadMemory();
+          loadRepoStatus();
         } else if (payload.type === "gpu") {
           updateGpu(payload.gpu);
         } else if (payload.type === "event") {
