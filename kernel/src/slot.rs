@@ -53,6 +53,7 @@ pub struct GovernorConfig {
     pub max_slots: usize,
     pub eviction_salience_floor: f32,
     pub hysteresis_watts: f32,
+    pub burn_iters: u32,
 }
 
 impl Default for GovernorConfig {
@@ -62,11 +63,12 @@ impl Default for GovernorConfig {
             hard_ceiling_watts: 28.5,
             decay_rate: 0.02,
             poll_interval_ms: 20,
-            vram_pressure_limit: 0.90,
+            vram_pressure_limit: 0.82,
             slot_size_bytes: 64 * 1024 * 1024, // 64 MiB
             max_slots: 128,
             eviction_salience_floor: 0.05,
             hysteresis_watts: 1.0,
+            burn_iters: 512,
         }
     }
 }

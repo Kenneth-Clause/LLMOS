@@ -45,6 +45,8 @@ try {
         --exclude="*.db-shm" `
         --exclude=".env" `
         --exclude="*.gguf" `
+        --exclude="bin" `
+        --exclude="models" `
         --exclude=".git" `
         -cf $LocalArchive .
 

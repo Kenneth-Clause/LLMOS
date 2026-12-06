@@ -37,6 +37,10 @@ struct Cli {
     #[arg(long, default_value_t = 64)]
     slot_mb: usize,
 
+    /// FMA loop iterations per FP16 burn kernel launch.
+    #[arg(long, default_value_t = 512)]
+    burn_iters: u32,
+
     /// CUDA/NVML GPU device index.
     #[arg(long, default_value_t = 0)]
     device: u32,
@@ -67,6 +71,7 @@ async fn main() -> anyhow::Result<()> {
         decay_rate: cli.decay_rate,
         poll_interval_ms: cli.poll_interval_ms,
         slot_size_bytes: cli.slot_mb * 1024 * 1024,
+        burn_iters: cli.burn_iters,
         ..Default::default()
     };
 
@@ -75,6 +80,7 @@ async fn main() -> anyhow::Result<()> {
         hard_ceiling_w = config.hard_ceiling_watts,
         poll_ms = config.poll_interval_ms,
         slot_mb = cli.slot_mb,
+        burn_iters = config.burn_iters,
         simulate = cli.simulate,
         "starting neuro-kernel governor"
     );

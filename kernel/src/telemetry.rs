@@ -5,6 +5,7 @@ use tokio::sync::watch;
 use tracing::{debug, warn};
 
 /// Snapshot of GPU hardware telemetry polled at `poll_interval_ms`.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub struct TelemetrySample {
     pub timestamp_ms: u64,

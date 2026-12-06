@@ -77,7 +77,7 @@ impl Governor {
         for (pos, &idx) in mapped_indices.iter().enumerate() {
             let should_fire = pos % fire_stride == fire_phase || mapped_indices.len() <= 1;
             if should_fire {
-                let dt = self.pool.launch_fp16_gemm(&self.slots[idx])?;
+                let dt = self.pool.launch_fp16_gemm(&self.slots[idx], self.config.burn_iters)?;
                 total_gemm_us += dt;
                 self.slots[idx].boost(0.05, now_ms);
             } else {
@@ -132,23 +132,42 @@ impl Governor {
 
         let action = if power_headroom && vram_headroom && latency_flat {
             if let Some(evicted_idx) = self.slots.iter().position(|s| !s.is_mapped()) {
-                self.pool.map_slot(&mut self.slots[evicted_idx])?;
-                let dt = self.pool.launch_fp16_gemm(&self.slots[evicted_idx])?;
-                total_gemm_us += dt;
-                self.slots[evicted_idx].boost(0.25, now_ms);
-                GovernorAction::ProbeRemap
+                match self.pool.map_slot(&mut self.slots[evicted_idx]) {
+                    Ok(()) => {
+                        let dt = self
+                            .pool
+                            .launch_fp16_gemm(&self.slots[evicted_idx], self.config.burn_iters)?;
+                        total_gemm_us += dt;
+                        self.slots[evicted_idx].boost(0.25, now_ms);
+                        GovernorAction::ProbeRemap
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "remap hit VRAM limit; evicting coldest slot");
+                        self.evict_coldest(1)?;
+                        GovernorAction::EvictVram
+                    }
+                }
             } else if self.slots.len() < self.config.max_slots {
                 let id = self.next_slot_id;
                 self.next_slot_id += 1;
                 let mut slot = self
                     .pool
                     .reserve_slot(id, self.config.slot_size_bytes, now_ms)?;
-                self.pool.map_slot(&mut slot)?;
-                let dt = self.pool.launch_fp16_gemm(&slot)?;
-                total_gemm_us += dt;
-                slot.boost(0.10, now_ms);
-                self.slots.push(slot);
-                GovernorAction::ProbeSpawn
+                match self.pool.map_slot(&mut slot) {
+                    Ok(()) => {
+                        let dt = self.pool.launch_fp16_gemm(&slot, self.config.burn_iters)?;
+                        total_gemm_us += dt;
+                        slot.boost(0.10, now_ms);
+                        self.slots.push(slot);
+                        GovernorAction::ProbeSpawn
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "spawn hit VRAM limit; freeing probe & evicting coldest");
+                        let _ = self.pool.free_slot(&mut slot);
+                        self.evict_coldest(1)?;
+                        GovernorAction::EvictVram
+                    }
+                }
             } else {
                 GovernorAction::Hold
             }
@@ -206,6 +225,15 @@ impl Governor {
         let ctrl_c = tokio::signal::ctrl_c();
         tokio::pin!(ctrl_c);
 
+        let mut min_watts = f32::MAX;
+        let mut max_watts = 0.0f32;
+        let mut sum_watts = 0.0f64;
+        let mut ticks_sampled = 0u64;
+        let mut peak_active_slots = 0usize;
+        let mut peak_mapped_bytes = 0usize;
+        let mut total_spawns = 0u64;
+        let mut total_evictions = 0u64;
+
         loop {
             tokio::select! {
                 _ = &mut ctrl_c => {
@@ -214,6 +242,17 @@ impl Governor {
                 }
                 _ = interval.tick() => {
                     let report = self.tick(now_epoch_ms())?;
+                    min_watts = min_watts.min(report.power_watts);
+                    max_watts = max_watts.max(report.power_watts);
+                    sum_watts += report.power_watts as f64;
+                    ticks_sampled += 1;
+                    peak_active_slots = peak_active_slots.max(report.active_slots);
+                    peak_mapped_bytes = peak_mapped_bytes.max(self.pool.mapped_bytes());
+                    match report.action {
+                        GovernorAction::ProbeSpawn | GovernorAction::ProbeRemap => total_spawns += 1,
+                        GovernorAction::EvictPower | GovernorAction::EvictVram => total_evictions += 1,
+                        GovernorAction::Hold => {}
+                    }
                     if report.tick % 10 == 0 || matches!(report.action, GovernorAction::EvictPower | GovernorAction::EvictVram) {
                         info!(
                             tick = report.tick,
@@ -235,6 +274,23 @@ impl Governor {
                 }
             }
         }
+
+        let avg_watts = if ticks_sampled > 0 {
+            sum_watts / ticks_sampled as f64
+        } else {
+            0.0
+        };
+        info!(
+            ticks = ticks_sampled,
+            min_w = format_args!("{:.2}", if min_watts == f32::MAX { 0.0 } else { min_watts }),
+            avg_w = format_args!("{:.2}", avg_watts),
+            max_w = format_args!("{:.2}", max_watts),
+            peak_active_slots,
+            peak_mapped_mb = peak_mapped_bytes / (1024 * 1024),
+            total_spawns,
+            total_evictions,
+            "governor run summary"
+        );
 
         self.shutdown()?;
         Ok(())

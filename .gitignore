@@ -20,6 +20,8 @@ build/
 *.db-shm
 .env
 *.gguf
+bin/
+models/
 *.bin
 *.safetensors
 

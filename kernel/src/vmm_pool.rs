@@ -101,11 +101,11 @@ impl VmmPool {
     }
 
     /// Queues an async FP16 workload on the slot and returns dispatch latency in microseconds.
-    pub fn launch_fp16_gemm(&mut self, slot: &TensorSlot) -> anyhow::Result<u64> {
+    pub fn launch_fp16_gemm(&mut self, slot: &TensorSlot, burn_iters: u32) -> anyhow::Result<u64> {
         match self {
             #[cfg(feature = "cuda")]
-            Self::Cuda(pool) => pool.launch_fp16_gemm(slot),
-            Self::Simulated(pool) => pool.launch_fp16_gemm(slot),
+            Self::Cuda(pool) => pool.launch_fp16_gemm(slot, burn_iters),
+            Self::Simulated(pool) => pool.launch_fp16_gemm(slot, burn_iters),
         }
     }
 
@@ -178,7 +178,7 @@ impl SimulatedVmmPool {
         Ok(())
     }
 
-    pub fn launch_fp16_gemm(&mut self, slot: &TensorSlot) -> anyhow::Result<u64> {
+    pub fn launch_fp16_gemm(&mut self, slot: &TensorSlot, _burn_iters: u32) -> anyhow::Result<u64> {
         anyhow::ensure!(slot.is_mapped(), "cannot launch FP16 burn on unmapped slot {}", slot.id);
         let start = Instant::now();
         std::hint::black_box(slot.vmm_ptr);
@@ -218,7 +218,7 @@ impl CudaVmmPool {
                 sys::cuMemGetAllocationGranularity(
                     &mut granularity,
                     &prop,
-                    sys::CUmemAllocationGranularity_flags::CU_MEM_ALLOCATION_GRANULARITY_MINIMUM,
+                    sys::CUmemAllocationGranularity_flags::CU_MEM_ALLOC_GRANULARITY_MINIMUM,
                 ),
                 "cuMemGetAllocationGranularity",
             )?;
@@ -364,7 +364,7 @@ impl CudaVmmPool {
         Ok(())
     }
 
-    pub fn launch_fp16_gemm(&mut self, slot: &TensorSlot) -> anyhow::Result<u64> {
+    pub fn launch_fp16_gemm(&mut self, slot: &TensorSlot, burn_iters: u32) -> anyhow::Result<u64> {
         use cudarc::driver::sys;
         use std::ffi::c_void;
 
@@ -379,7 +379,7 @@ impl CudaVmmPool {
         let mut b_ptr: u64 = slot.vmm_ptr + stride_bytes;
         let mut c_ptr: u64 = slot.vmm_ptr + stride_bytes * 2;
         let mut n_pairs_arg: u32 = n_pairs;
-        let mut iters_arg: u32 = 256;
+        let mut iters_arg: u32 = burn_iters.max(1);
 
         let block_dim: u32 = 256;
         let grid_dim: u32 = n_pairs.div_ceil(block_dim);
