@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 
+from runtime.core.budget import BudgetConfig, SpendTracker
 from runtime.core.claude_bridge import ClaudeBridge, ClaudeConfig
 from runtime.core.repo_sync import RepoSync
 from runtime.core.self_modify import PatchEdit, SelfModifier
@@ -29,7 +30,8 @@ async def _main() -> None:
     args = parser.parse_args()
 
     store = MemoryStore(args.db)
-    bridge = ClaudeBridge(ClaudeConfig.from_env())
+    budget = SpendTracker(store, BudgetConfig.from_env())
+    bridge = ClaudeBridge(ClaudeConfig.from_env(), budget_tracker=budget)
     try:
         report = await bridge.run_sleep_consolidation(
             store,

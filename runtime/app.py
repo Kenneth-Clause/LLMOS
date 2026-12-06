@@ -15,6 +15,7 @@ import httpx
 from pydantic import BaseModel
 
 from runtime.config import RuntimeConfig
+from runtime.core.budget import BudgetConfig, BudgetExceededError, SpendTracker
 from runtime.core.claude_bridge import ClaudeBridge, ClaudeConfig
 from runtime.core.qwen_client import QwenClient, QwenConfig
 from runtime.core.repo_sync import RepoSync
@@ -85,6 +86,11 @@ class SelfRewriteIn(BaseModel):
     commit: bool = True
     push: bool = True
     branch: str | None = None
+
+
+class BudgetLimitsIn(BaseModel):
+    daily_limit_usd: float | None = None
+    monthly_limit_usd: float | None = None
 
 
 def _record_to_dict(rec: MemoryRecord) -> dict[str, Any]:
@@ -162,7 +168,19 @@ def create_app(
         ),
     )
     qwen = QwenClient(QwenConfig(base_url=cfg.qwen_base_url, model=cfg.qwen_model))
-    claude = ClaudeBridge(ClaudeConfig(api_key=cfg.anthropic_api_key, model=cfg.claude_model))
+    budget = SpendTracker(
+        store,
+        BudgetConfig(
+            daily_limit_usd=cfg.claude_daily_budget_usd,
+            monthly_limit_usd=cfg.claude_monthly_budget_usd,
+            input_cost_per_1m=cfg.claude_input_usd_per_1m,
+            output_cost_per_1m=cfg.claude_output_usd_per_1m,
+        ),
+    )
+    claude = ClaudeBridge(
+        ClaudeConfig(api_key=cfg.anthropic_api_key, model=cfg.claude_model),
+        budget_tracker=budget,
+    )
     repo_root = Path.cwd()
     repo_sync = RepoSync(repo_root)
     self_modifier = SelfModifier(repo_root, claude, repo_sync)
@@ -320,6 +338,7 @@ def create_app(
     app.state.store = store
     app.state.decay = decay
     app.state.router = router
+    app.state.budget = budget
     app.state.repo_sync = repo_sync
     app.state.self_modifier = self_modifier
     app.state.telemetry = telemetry
@@ -341,28 +360,31 @@ def create_app(
             "audio": telemetry.audio_info(),
             "sensory": sensory_state,
             "memory": store.stats(),
+            "budget": budget.status(),
         }
 
     @app.get("/telemetry/snapshot")
     async def telemetry_snapshot() -> dict[str, Any]:
-        return telemetry.snapshot(
+        snap = telemetry.snapshot(
             memory_stats=store.stats(),
             sensory_state=sensory_state,
             qwen_healthy=await _check_qwen_health(),
         )
+        snap["budget"] = budget.status()
+        return snap
 
     @app.websocket("/ws/telemetry")
     async def ws_telemetry(websocket: WebSocket) -> None:
         await websocket.accept()
         sub = telemetry.subscribe()
         try:
-            await websocket.send_json(
-                telemetry.snapshot(
-                    memory_stats=store.stats(),
-                    sensory_state=sensory_state,
-                    qwen_healthy=await _check_qwen_health(),
-                )
+            snap = telemetry.snapshot(
+                memory_stats=store.stats(),
+                sensory_state=sensory_state,
+                qwen_healthy=await _check_qwen_health(),
             )
+            snap["budget"] = budget.status()
+            await websocket.send_json(snap)
             while True:
                 msg = await sub.get()
                 await websocket.send_json(msg)
@@ -468,14 +490,18 @@ def create_app(
     async def run_reflex(body: ReflexIn) -> dict[str, Any]:
         frame = _fresh_frame_jpeg() if body.attach_frame else None
         forced = Gear(body.force_gear) if body.force_gear in (1, 2) else None
-        outcome = await router.handle_input(
-            body.text,
-            source=body.source,
-            frame_jpeg=frame,
-            speak=body.speak,
-            await_escalation=body.await_escalation,
-            force_gear=forced,
-        )
+        try:
+            outcome = await router.handle_input(
+                body.text,
+                source=body.source,
+                frame_jpeg=frame,
+                speak=body.speak,
+                await_escalation=body.await_escalation,
+                force_gear=forced,
+            )
+        except BudgetExceededError as exc:
+            telemetry.emit("budget.blocked", str(exc), exc.status)
+            raise HTTPException(status_code=402, detail={"error": str(exc), "budget": exc.status})
         reply_text = (
             outcome.escalation_result.text
             if outcome.escalation_result
@@ -494,16 +520,21 @@ def create_app(
             "escalation_response": (
                 outcome.escalation_result.text if outcome.escalation_result else None
             ),
+            "budget": budget.status(),
         }
 
     @app.post("/sleep")
     async def run_sleep(body: SleepIn) -> dict[str, Any]:
-        report = await claude.run_sleep_consolidation(
-            store,
-            lookback_hours=body.lookback_hours,
-            min_salience=body.min_salience,
-            dry_run=body.dry_run,
-        )
+        try:
+            report = await claude.run_sleep_consolidation(
+                store,
+                lookback_hours=body.lookback_hours,
+                min_salience=body.min_salience,
+                dry_run=body.dry_run,
+            )
+        except BudgetExceededError as exc:
+            telemetry.emit("budget.blocked", str(exc), exc.status)
+            raise HTTPException(status_code=402, detail={"error": str(exc), "budget": exc.status})
         telemetry.emit("sleep.run", report.summary or "Sleep job finished")
         return {
             "episodes_reviewed": report.episodes_reviewed,
@@ -527,18 +558,39 @@ def create_app(
         telemetry.emit("repo.sync", f"{res.action}: {res.message}", asdict(res))
         return asdict(res)
 
+    @app.get("/budget/status")
+    async def budget_status() -> dict[str, Any]:
+        return budget.status()
+
+    @app.post("/budget/limits")
+    async def update_budget_limits(body: BudgetLimitsIn) -> dict[str, Any]:
+        st = budget.update_limits(
+            daily_limit_usd=body.daily_limit_usd,
+            monthly_limit_usd=body.monthly_limit_usd,
+        )
+        telemetry.emit(
+            "budget.limits",
+            f"Updated caps: ${st['daily_limit_usd']:.2f}/day, ${st['monthly_limit_usd']:.2f}/30d",
+            st,
+        )
+        return st
+
     @app.post("/self/rewrite")
     async def run_self_rewrite(body: SelfRewriteIn) -> dict[str, Any]:
-        res = await self_modifier.rewrite(
-            body.goal,
-            body.target_files,
-            context_notes=body.context_notes,
-            dry_run=body.dry_run,
-            run_tests=body.run_tests,
-            commit=body.commit,
-            push=body.push,
-            target_branch=body.branch,
-        )
+        try:
+            res = await self_modifier.rewrite(
+                body.goal,
+                body.target_files,
+                context_notes=body.context_notes,
+                dry_run=body.dry_run,
+                run_tests=body.run_tests,
+                commit=body.commit,
+                push=body.push,
+                target_branch=body.branch,
+            )
+        except BudgetExceededError as exc:
+            telemetry.emit("budget.blocked", str(exc), exc.status)
+            raise HTTPException(status_code=402, detail={"error": str(exc), "budget": exc.status})
         telemetry.emit(
             "self.rewrite",
             f"ok={res.ok} dry_run={res.dry_run} files={res.applied_files} branch={res.branch}",

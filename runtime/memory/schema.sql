@@ -52,3 +52,17 @@ CREATE INDEX IF NOT EXISTS idx_episodes_decay
 
 CREATE INDEX IF NOT EXISTS idx_episodes_recent
     ON episodes (created_at DESC, salience DESC);
+
+CREATE TABLE IF NOT EXISTS api_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider TEXT NOT NULL DEFAULT 'anthropic',
+    model TEXT NOT NULL,
+    purpose TEXT NOT NULL DEFAULT 'escalate',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
+    created_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_api_usage_created
+    ON api_usage (created_at DESC);

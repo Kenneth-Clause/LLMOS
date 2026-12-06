@@ -185,6 +185,7 @@
     <div class="badges">
       <span id="wsBadge" class="badge warn">WS: connecting</span>
       <span id="qwenBadge" class="badge warn">Qwen: checking</span>
+      <span id="budgetBadge" class="badge ok">Budget: $0.00 / $1.00</span>
       <button class="danger" onclick="triggerBargeIn()">Barge-In / Stop Speaking</button>
     </div>
   </header>
@@ -210,6 +211,15 @@
       <div class="bar-wrap"><div id="powerBar" class="bar-fill"></div></div>
       <canvas id="powerChart" width="520" height="110"></canvas>
       <div id="audioInfo" style="font-size:0.78rem;color:var(--muted);">Audio: probing...</div>
+      <div style="border-top:1px solid var(--border);padding-top:8px;display:flex;flex-direction:column;gap:6px;">
+        <div id="budgetSummary" style="font-size:0.78rem;color:var(--muted);">Claude Spend: $0.00 / $1.00 day ($0.00 / $15.00 30d)</div>
+        <div class="bar-wrap"><div id="budgetBar" class="bar-fill"></div></div>
+        <div class="row">
+          <input id="dailyCapInput" type="text" placeholder="Daily $ (e.g. 1.00)" style="width:120px;" />
+          <input id="monthlyCapInput" type="text" placeholder="30d $ (e.g. 15.00)" style="width:130px;" />
+          <button onclick="saveBudgetLimits()">Set Budget</button>
+        </div>
+      </div>
     </section>
 
     <!-- Sensory Visibility & Hardware Toggles -->
@@ -442,8 +452,11 @@
         body: JSON.stringify({ text, source: "dashboard", speak, attach_frame, force_gear, await_escalation: true }),
       });
       const data = await res.json();
-      const out = data.escalation_response || data.reflex_response || "(no response)";
-      document.getElementById("replyBox").textContent = `[Gear ${data.gear} | sal=${data.salience.toFixed(2)} | ${data.reason}]\n${out}`;
+      const out = data.escalation_response || data.reflex_response || JSON.stringify(data.detail || data);
+      document.getElementById("replyBox").textContent = data.gear
+        ? `[Gear ${data.gear} | sal=${data.salience.toFixed(2)} | ${data.reason}]\n${out}`
+        : out;
+      if (data.budget) updateBudget(data.budget); else loadBudget();
       loadMemory();
     }
 
@@ -551,6 +564,38 @@
       document.getElementById("rwResult").textContent = JSON.stringify(data, null, 2);
       await loadRepoStatus();
       await loadMemory();
+      await loadBudget();
+    }
+
+    function updateBudget(b) {
+      if (!b) return;
+      const badge = document.getElementById("budgetBadge");
+      badge.textContent = `Budget: $${b.daily_spent_usd.toFixed(3)} / $${b.daily_limit_usd.toFixed(2)}`;
+      badge.className = b.blocked ? "badge danger" : (b.daily_pct >= 80 ? "badge warn" : "badge ok");
+      document.getElementById("budgetSummary").textContent =
+        `Claude Spend: $${b.daily_spent_usd.toFixed(4)} / $${b.daily_limit_usd.toFixed(2)} day (${b.calls_today} calls) | $${b.monthly_spent_usd.toFixed(4)} / $${b.monthly_limit_usd.toFixed(2)} 30d`;
+      const bar = document.getElementById("budgetBar");
+      bar.style.width = `${Math.min(100, b.daily_pct)}%`;
+      bar.style.background = b.blocked ? "var(--danger)" : (b.daily_pct >= 80 ? "var(--warn)" : "var(--ok)");
+    }
+
+    async function loadBudget() {
+      const res = await fetch("/budget/status");
+      updateBudget(await res.json());
+    }
+
+    async function saveBudgetLimits() {
+      const d = parseFloat(document.getElementById("dailyCapInput").value);
+      const m = parseFloat(document.getElementById("monthlyCapInput").value);
+      const body = {};
+      if (!Number.isNaN(d)) body.daily_limit_usd = d;
+      if (!Number.isNaN(m)) body.monthly_limit_usd = m;
+      const res = await fetch("/budget/limits", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      updateBudget(await res.json());
     }
 
     function connectWs() {
@@ -580,6 +625,7 @@
           refreshFrameImage();
           loadMemory();
           loadRepoStatus();
+          updateBudget(payload.budget);
         } else if (payload.type === "gpu") {
           updateGpu(payload.gpu);
         } else if (payload.type === "event") {

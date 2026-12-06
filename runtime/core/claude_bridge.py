@@ -5,11 +5,14 @@ from dataclasses import dataclass, field
 import json
 import os
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from runtime.memory.vector_store import MemoryRecord, MemoryStore
+
+if TYPE_CHECKING:
+    from runtime.core.budget import SpendTracker
 
 
 @dataclass(slots=True)
@@ -34,6 +37,9 @@ class EscalationResult:
     text: str
     model: str
     memory_ids_used: list[int] = field(default_factory=list)
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
 
 
 @dataclass(slots=True)
@@ -55,8 +61,10 @@ class ClaudeBridge:
         config: ClaudeConfig | None = None,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
+        budget_tracker: SpendTracker | None = None,
     ) -> None:
         self.config = config or ClaudeConfig.from_env()
+        self.budget_tracker = budget_tracker
         self._client = httpx.AsyncClient(
             timeout=self.config.timeout_sec,
             transport=transport,
@@ -129,6 +137,9 @@ class ClaudeBridge:
         if system_prompt:
             payload["system"] = system_prompt
 
+        if self.budget_tracker is not None:
+            self.budget_tracker.check_budget()
+
         resp = await self._client.post(
             self.config.api_url,
             headers=self._headers(),
@@ -137,6 +148,14 @@ class ClaudeBridge:
         resp.raise_for_status()
         data = resp.json()
 
+        usage = data.get("usage") or {}
+        in_tok = int(usage.get("input_tokens", 0))
+        out_tok = int(usage.get("output_tokens", 0))
+        model_used = str(data.get("model", self.config.model))
+        cost_usd = 0.0
+        if self.budget_tracker is not None:
+            cost_usd = self.budget_tracker.record(model_used, "escalate", in_tok, out_tok)
+
         parts = [
             block.get("text", "")
             for block in data.get("content", [])
@@ -144,8 +163,11 @@ class ClaudeBridge:
         ]
         return EscalationResult(
             text="\n".join(p for p in parts if p).strip(),
-            model=str(data.get("model", self.config.model)),
+            model=model_used,
             memory_ids_used=[r.item_id for r in rows],
+            input_tokens=in_tok,
+            output_tokens=out_tok,
+            cost_usd=cost_usd,
         )
 
     async def run_sleep_consolidation(
@@ -202,6 +224,9 @@ class ClaudeBridge:
             "summary (string)."
         )
 
+        if self.budget_tracker is not None:
+            self.budget_tracker.check_budget()
+
         resp = await self._client.post(
             self.config.api_url,
             headers=self._headers(),
@@ -222,6 +247,14 @@ class ClaudeBridge:
         )
         resp.raise_for_status()
         data = resp.json()
+        if self.budget_tracker is not None:
+            usage = data.get("usage") or {}
+            self.budget_tracker.record(
+                str(data.get("model", self.config.model)),
+                "sleep",
+                int(usage.get("input_tokens", 0)),
+                int(usage.get("output_tokens", 0)),
+            )
         raw_text = "\n".join(
             b.get("text", "") for b in data.get("content", []) if b.get("type") == "text"
         ).strip()
