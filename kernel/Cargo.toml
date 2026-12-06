@@ -1,0 +1,18 @@
+[package]
+name = "neuro-kernel"
+version = "0.1.0"
+edition = "2021"
+description = "Loader-free GPU VMM pool & 30W TDP governor for neuro-os"
+
+[features]
+default = ["cuda"]
+cuda = ["dep:cudarc", "dep:nvml-wrapper"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+cudarc = { version = "0.19", features = ["driver", "cuda-12080", "dynamic-loading"], optional = true }
+nvml-wrapper = { version = "0.13", optional = true }
