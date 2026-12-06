@@ -61,10 +61,13 @@ pytest tests/test_memory_decay.py -v
    .\scripts\start_qwen.ps1
    ```
    (Or `./scripts/start_qwen.sh` on Linux/macOS.)
-2. Start the FastAPI runtime:
+2. Start the FastAPI runtime (API mode) or the live default-device sensory loop (default mic, camera, and OS speakers with low-FPS idle polling):
    ```powershell
    uvicorn runtime.app:create_app --factory --host 127.0.0.1 --port 8000
+   # Or run the live sensory loop (requires optional `.[sensory]` dependencies):
+   python -m runtime.live
    ```
+   *(On Windows, launch `python -m runtime.live` from an interactive desktop session so OS privacy permissions allow default microphone, camera, and audio playback.)*
 
 ### Milestone 4 — Claude Escalation & Sleep Cycle (`claude_bridge.py`)
 Set `ANTHROPIC_API_KEY` in `.env`, then run the nightly consolidation job:

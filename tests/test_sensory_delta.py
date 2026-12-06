@@ -1,9 +1,17 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from pathlib import Path
+import time
 
+import httpx
 import numpy as np
 
+from runtime.config import RuntimeConfig
+from runtime.core.claude_bridge import ClaudeBridge, ClaudeConfig
+from runtime.core.qwen_client import QwenClient, QwenConfig
+from runtime.live import LiveRuntime
 from runtime.sensory.ears import EarsSensor
 from runtime.sensory.eyes import EyesConfig, EyesSensor
 from runtime.sensory.mouth import MouthActuator, MouthConfig
@@ -70,3 +78,81 @@ def test_mouth_vad_barge_in_interrupt() -> None:
         assert len(result.spoken_chunks) == 0
 
     asyncio.run(_run())
+
+
+def test_mouth_cancels_running_sink_immediately() -> None:
+    async def _run() -> None:
+        barge_in = asyncio.Event()
+        cancelled = False
+
+        async def cancellable_sink(_chunk: str) -> None:
+            nonlocal cancelled
+            try:
+                await asyncio.sleep(5.0)
+            except asyncio.CancelledError:
+                cancelled = True
+                raise
+
+        mouth = MouthActuator(
+            MouthConfig(min_chunk_chars=5),
+            barge_in_event=barge_in,
+            tts_sink=cancellable_sink,
+        )
+        task = asyncio.create_task(mouth.speak_text("Hello world, keep talking for a while."))
+        await asyncio.sleep(0.03)
+        barge_in.set()
+        result = await task
+
+        assert result.interrupted is True
+        assert cancelled is True
+
+    asyncio.run(_run())
+
+
+def test_live_runtime_wires_ears_eyes_router_and_mouth(tmp_path: Path) -> None:
+    qwen_payloads: list[dict] = []
+    spoken: list[str] = []
+
+    def qwen_handler(request: httpx.Request) -> httpx.Response:
+        qwen_payloads.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "I see movement on camera."}}]},
+        )
+
+    async def recording_sink(chunk: str) -> None:
+        spoken.append(chunk)
+
+    async def _run() -> None:
+        live = LiveRuntime(
+            RuntimeConfig(memory_db_path=tmp_path / "live.db"),
+            tts_sink=recording_sink,
+            qwen_client=QwenClient(QwenConfig(), transport=httpx.MockTransport(qwen_handler)),
+            claude_bridge=ClaudeBridge(
+                ClaudeConfig(api_key="test-key"),
+                transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={"content": []})),
+            ),
+        )
+        try:
+            now = time.time()
+            base = np.zeros((16, 16), dtype=np.uint8)
+            moved = np.full((16, 16), 255, dtype=np.uint8)
+            await live.eyes.process_frame(base, b"jpg0", timestamp=now - 5.0)
+            delta = await live.eyes.process_frame(moved, b"\xff\xd8\xff\xe0cam", timestamp=now)
+            assert delta is not None
+
+            event = await live.ears.inject_transcript("What just moved?", barge_in=False)
+            outcome = await live.handle_transcript(event)
+
+            assert outcome.reflex_response == "I see movement on camera."
+            assert spoken == ["I see movement on camera."]
+            assert live.store.stats()["episodes"] == 1
+        finally:
+            await live.close()
+
+    asyncio.run(_run())
+    assert len(qwen_payloads) == 1
+    user_content = qwen_payloads[0]["messages"][-1]["content"]
+    assert isinstance(user_content, list)
+    assert user_content[1]["type"] == "image_url"
+

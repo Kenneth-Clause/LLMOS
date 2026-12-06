@@ -4,6 +4,8 @@ import asyncio
 from dataclasses import dataclass, field
 import logging
 import re
+import shutil
+import sys
 from typing import AsyncIterable, Awaitable, Callable
 
 logger = logging.getLogger(__name__)
@@ -28,6 +30,59 @@ TtsSink = Callable[[str], Awaitable[None]]
 
 async def _noop_sink(chunk: str) -> None:
     await asyncio.sleep(0)
+
+
+def make_system_tts_sink(*, rate: int = 1, volume: int = 100) -> TtsSink:
+    """Builds a cancellable TTS sink targeting the OS default audio output device."""
+    clamped_rate = max(-10, min(10, int(rate)))
+    clamped_vol = max(0, min(100, int(volume)))
+
+    async def _speak_chunk(chunk: str) -> None:
+        text = chunk.strip()
+        if not text:
+            return
+
+        if sys.platform == "win32":
+            ps_script = (
+                "Add-Type -AssemblyName System.Speech; "
+                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                f"$s.Rate = {clamped_rate}; $s.Volume = {clamped_vol}; "
+                "$t = [Console]::In.ReadToEnd(); "
+                "if ($t) { $s.Speak($t) }"
+            )
+            cmd = [
+                "powershell",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                ps_script,
+            ]
+            stdin_data: bytes | None = text.encode("utf-8")
+        elif sys.platform == "darwin":
+            cmd = ["say", text]
+            stdin_data = None
+        else:
+            exe = shutil.which("espeak-ng") or shutil.which("espeak")
+            if exe is None:
+                await _noop_sink(text)
+                return
+            cmd = [exe, text]
+            stdin_data = None
+
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdin=asyncio.subprocess.PIPE if stdin_data is not None else asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            await proc.communicate(stdin_data)
+        except asyncio.CancelledError:
+            proc.kill()
+            await proc.wait()
+            raise
+
+    return _speak_chunk
 
 
 class MouthActuator:
