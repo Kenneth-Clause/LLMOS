@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+import ctypes
 from dataclasses import asdict
 from pathlib import Path
+import sys
 import time
 from typing import Any
 
@@ -21,7 +23,13 @@ from runtime.core.self_modify import SelfModifier
 from runtime.memory.decay_daemon import DecayConfig, DecayDaemon
 from runtime.memory.vector_store import MemoryRecord, MemoryStore
 from runtime.sensory.ears import EarsConfig, EarsSensor, TranscriptEvent
-from runtime.sensory.eyes import EyesConfig, EyesSensor, VisualDeltaEvent
+from runtime.sensory.eyes import (
+    EyesConfig,
+    EyesSensor,
+    VisualDeltaEvent,
+    check_frame_integrity,
+    open_camera_capture,
+)
 from runtime.sensory.mouth import MouthActuator, TtsSink, make_system_tts_sink
 from runtime.telemetry import TelemetryHub
 
@@ -60,6 +68,7 @@ class SensoryControlIn(BaseModel):
     mic_enabled: bool | None = None
     camera_enabled: bool | None = None
     tts_enabled: bool | None = None
+    keep_display_awake: bool | None = None
 
 
 class RepoSyncIn(BaseModel):
@@ -94,16 +103,36 @@ def _record_to_dict(rec: MemoryRecord) -> dict[str, Any]:
     }
 
 
+def _set_windows_keep_awake(enable: bool, *, keep_display: bool = True) -> None:
+    """Prevents Windows monitor/system sleep from suspending the webcam/USB audio."""
+    if sys.platform != "win32":
+        return
+    try:
+        es_continuous = 0x80000000
+        es_system_required = 0x00000001
+        es_display_required = 0x00000002
+        flags = es_continuous
+        if enable:
+            flags |= es_system_required
+            if keep_display:
+                flags |= es_display_required
+        ctypes.windll.kernel32.SetThreadExecutionState(flags)
+    except Exception:
+        pass
+
+
 def _capture_camera_jpeg_sync(camera_index: int) -> bytes | None:
     try:
         import cv2  # type: ignore
 
-        cap = cv2.VideoCapture(camera_index)
+        cap = open_camera_capture(camera_index)
         if not cap.isOpened():
             return None
         try:
             ok, frame = cap.read()
             if not ok or frame is None:
+                return None
+            if not check_frame_integrity(frame).ok:
                 return None
             ok_enc, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
             return buf.tobytes() if ok_enc else None
@@ -144,6 +173,7 @@ def create_app(
         "mic_enabled": enable_sensory,
         "camera_enabled": enable_sensory,
         "tts_enabled": not dry_tts,
+        "keep_display_awake": enable_sensory,
         "camera_index": camera_index,
         "poll_fps": poll_fps,
         "live_sensory_loop": enable_sensory,
@@ -158,7 +188,7 @@ def create_app(
 
     mouth = MouthActuator(barge_in_event=barge_in_event, tts_sink=gated_sink)
     ears = EarsSensor(
-        EarsConfig(),
+        EarsConfig.from_env(),
         barge_in_event=barge_in_event,
         on_speech_start=lambda: telemetry.emit("ears.vad", "Speech onset detected (barge-in)"),
     )
@@ -265,12 +295,14 @@ def create_app(
         telemetry.emit("runtime.start", "neuro-os runtime online", {"sensory": enable_sensory})
         sensory_tasks: list[asyncio.Task[None]] = []
         if enable_sensory:
+            _set_windows_keep_awake(True, keep_display=bool(sensory_state["keep_display_awake"]))
             sensory_tasks.append(asyncio.create_task(_transcript_loop(), name="transcript-loop"))
             sensory_tasks.append(asyncio.create_task(_supervised_camera(), name="camera-loop"))
             sensory_tasks.append(asyncio.create_task(_supervised_mic(), name="mic-loop"))
         try:
             yield
         finally:
+            _set_windows_keep_awake(False)
             ears.stop()
             eyes.stop()
             for task in sensory_tasks:
@@ -376,6 +408,9 @@ def create_app(
             sensory_state["camera_enabled"] = body.camera_enabled
         if body.tts_enabled is not None:
             sensory_state["tts_enabled"] = body.tts_enabled
+        if body.keep_display_awake is not None:
+            sensory_state["keep_display_awake"] = body.keep_display_awake
+            _set_windows_keep_awake(enable_sensory, keep_display=body.keep_display_awake)
         telemetry.emit("sensory.toggle", "Updated sensory controls", dict(sensory_state))
         return dict(sensory_state)
 

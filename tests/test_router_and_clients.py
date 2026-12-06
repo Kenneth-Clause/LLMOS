@@ -192,3 +192,31 @@ def test_fastapi_app_memory_endpoints(tmp_path: Path) -> None:
         r_decay = client.post("/memory/decay")
         assert r_decay.status_code == 200
         assert r_decay.json()["purged_episodes"] == 1
+
+
+def test_long_casual_banter_stays_on_gear1(tmp_path: Path) -> None:
+    async def _run() -> None:
+        store = MemoryStore(tmp_path / "banter.db")
+        qwen = QwenClient(
+            QwenConfig(),
+            transport=httpx.MockTransport(
+                lambda _r: httpx.Response(200, json={"choices": [{"message": {"content": "Got it."}}]})
+            ),
+        )
+        claude = ClaudeBridge(
+            ClaudeConfig(api_key="test-key"),
+            transport=httpx.MockTransport(
+                lambda _r: httpx.Response(500, json={"error": "should not call claude"})
+            ),
+        )
+        router = SalienceRouter(memory_store=store, qwen_client=qwen, claude_bridge=claude)
+        try:
+            long_banter = " ".join(["hey yeah I was just chatting about lunch and coffee today"] * 6)
+            decision = await router.classify(long_banter)
+            assert decision.gear == Gear.GEAR_1_REFLEX
+        finally:
+            await qwen.close()
+            await claude.close()
+            store.close()
+
+    asyncio.run(_run())

@@ -19,7 +19,8 @@ class Gear(IntEnum):
 _DEEP_TASK_RE = re.compile(
     r"\b("
     r"architect(?:ure)?|refactor|implement|design|scaffold|debug|root\s*cause|"
-    r"migration|schema|benchmark|kernel|cuda|vmm|patch|pull\s*request|multi-file"
+    r"migration|schema|benchmark|kernel|cuda|vmm|patch|pull\s*request|multi-file|"
+    r"ask\s+claude|escalate\s+to\s+claude"
     r")\b",
     re.IGNORECASE,
 )
@@ -63,7 +64,7 @@ class SalienceRouter:
 
     async def classify(self, text: str) -> RoutingDecision:
         cleaned = text.strip()
-        if _DEEP_TASK_RE.search(cleaned) or len(cleaned.split()) >= 35:
+        if _DEEP_TASK_RE.search(cleaned):
             return RoutingDecision(
                 gear=Gear.GEAR_2_CLAUDE,
                 salience=0.88,

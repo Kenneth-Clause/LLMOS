@@ -13,7 +13,7 @@ from runtime.core.claude_bridge import ClaudeBridge, ClaudeConfig
 from runtime.core.qwen_client import QwenClient, QwenConfig
 from runtime.live import LiveRuntime
 from runtime.sensory.ears import EarsSensor
-from runtime.sensory.eyes import EyesConfig, EyesSensor
+from runtime.sensory.eyes import EyesConfig, EyesSensor, check_frame_integrity
 from runtime.sensory.mouth import MouthActuator, MouthConfig
 
 
@@ -155,4 +155,24 @@ def test_live_runtime_wires_ears_eyes_router_and_mouth(tmp_path: Path) -> None:
     user_content = qwen_payloads[0]["messages"][-1]["content"]
     assert isinstance(user_content, list)
     assert user_content[1]["type"] == "image_url"
+
+
+def test_frame_integrity_rejects_rgb_static_and_accepts_smooth_scene() -> None:
+    rng = np.random.default_rng(42)
+    static = rng.integers(0, 256, size=(64, 64, 3), dtype=np.uint8)
+    v_bad = check_frame_integrity(static)
+    assert v_bad.ok is False
+    assert "noise_like" in v_bad.reason
+
+    # Smooth natural gradient
+    grad_1d = np.linspace(20, 220, 64, dtype=np.uint8)
+    smooth = np.repeat(grad_1d[None, :], 64, axis=0)
+    smooth_bgr = np.stack([smooth, smooth, smooth], axis=2)
+    assert check_frame_integrity(smooth_bgr).ok is True
+
+    # Uniform dark frame (dark room)
+    dark = np.zeros((64, 64, 3), dtype=np.uint8)
+    v_dark = check_frame_integrity(dark)
+    assert v_dark.ok is True
+    assert v_dark.reason == "uniform_dark"
 

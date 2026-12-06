@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import logging
+import os
 import time
 from typing import Awaitable, Callable
 
@@ -28,6 +29,15 @@ class EarsConfig:
     whisper_model: str = "base.en"
     device: str = "cpu"
     compute_type: str = "int8"
+    min_confidence: float = 0.45
+    min_words: int = 2
+    wake_words: tuple[str, ...] = ()
+
+    @classmethod
+    def from_env(cls) -> EarsConfig:
+        raw_wake = os.getenv("EARS_WAKE_WORDS", "").strip()
+        words = tuple(w.strip().lower() for w in raw_wake.split(",") if w.strip())
+        return cls(wake_words=words)
 
 
 class EarsSensor:
@@ -162,6 +172,15 @@ class EarsSensor:
                         duration = len(audio_buf) / float(self.config.sample_rate)
                         text, conf = await asyncio.to_thread(self._transcribe_audio, audio_buf)
                         if text:
+                            words = text.split()
+                            if conf < self.config.min_confidence or len(words) < self.config.min_words:
+                                logger.debug("dropped low-confidence/short ASR (conf=%.2f): %s", conf, text)
+                                continue
+                            if self.config.wake_words and not any(
+                                w in text.lower() for w in self.config.wake_words
+                            ):
+                                logger.debug("dropped transcript without wake word: %s", text)
+                                continue
                             await self.inject_transcript(
                                 text, confidence=conf, duration_sec=duration, barge_in=False
                             )
