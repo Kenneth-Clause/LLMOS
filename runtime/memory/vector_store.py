@@ -301,6 +301,31 @@ class MemoryStore:
             "facts": [self._row_to_fact(r) for r in fact_rows],
         }
 
+    def list_records(self, *, limit: int = 40) -> dict[str, list[MemoryRecord]]:
+        """Returns top facts and most recent episodes for dashboard inspection."""
+        with self._lock:
+            fact_rows = self._conn.execute(
+                """
+                SELECT * FROM facts
+                ORDER BY pinned DESC, salience DESC, last_accessed DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+            ep_rows = self._conn.execute(
+                """
+                SELECT * FROM episodes
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+
+        return {
+            "facts": [self._row_to_fact(r) for r in fact_rows],
+            "episodes": [self._row_to_episode(r) for r in ep_rows],
+        }
+
     def delete_facts(self, fact_ids: Iterable[int]) -> int:
         ids = [int(i) for i in fact_ids]
         if not ids:

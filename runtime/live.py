@@ -5,6 +5,9 @@ import asyncio
 import logging
 import time
 
+import uvicorn
+
+from runtime.app import create_app
 from runtime.config import RuntimeConfig
 from runtime.core.claude_bridge import ClaudeBridge, ClaudeConfig
 from runtime.core.qwen_client import QwenClient, QwenConfig
@@ -143,29 +146,46 @@ class LiveRuntime:
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run the live neuro-os sensory loop using default speakers, camera, and mic."
+        description="Run the live neuro-os sensory loop + telemetry dashboard."
     )
     parser.add_argument("--no-mic", action="store_true", help="Disable live microphone input.")
     parser.add_argument("--no-camera", action="store_true", help="Disable live camera polling.")
     parser.add_argument("--dry-tts", action="store_true", help="Disable OS audio output.")
+    parser.add_argument("--no-server", action="store_true", help="Run headless without FastAPI/WebSocket dashboard.")
+    parser.add_argument("--host", type=str, default="127.0.0.1", help="Dashboard bind host.")
+    parser.add_argument("--port", type=int, default=8000, help="Dashboard bind port.")
     parser.add_argument("--camera-index", type=int, default=0, help="OpenCV camera index.")
     parser.add_argument("--poll-fps", type=float, default=2.0, help="Idle camera delta poll FPS.")
     return parser.parse_args()
 
 
-async def _async_main() -> None:
+def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     args = _parse_args()
-    runtime = LiveRuntime(
+
+    if args.no_server:
+        runtime = LiveRuntime(
+            camera_index=args.camera_index,
+            poll_fps=args.poll_fps,
+            dry_tts=args.dry_tts,
+        )
+        asyncio.run(runtime.run(enable_mic=not args.no_mic, enable_camera=not args.no_camera))
+        return
+
+    app = create_app(
+        RuntimeConfig.from_env(),
+        enable_sensory=not (args.no_mic and args.no_camera),
+        dry_tts=args.dry_tts,
         camera_index=args.camera_index,
         poll_fps=args.poll_fps,
-        dry_tts=args.dry_tts,
     )
-    await runtime.run(enable_mic=not args.no_mic, enable_camera=not args.no_camera)
+    app.state.sensory_state["mic_enabled"] = not args.no_mic
+    app.state.sensory_state["camera_enabled"] = not args.no_camera
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 
 
 if __name__ == "__main__":
     try:
-        asyncio.run(_async_main())
+        main()
     except KeyboardInterrupt:
         pass

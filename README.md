@@ -100,3 +100,21 @@ To deploy and run on a remote Windows machine (via an SSH host alias `<remote-ho
 ### Hardware Notes (4 GiB Mobile GPUs)
 - **Zero-Toolkit CUDA Driver PTX**: `kernel/` embeds an FP16 PTX module (`fp16_burn`) loaded directly via `nvcuda.dll` (`cuModuleLoadData` + `cuLaunchKernel`), so no CUDA Toolkit or `cublas64_12.dll` installation is required at runtime (only Rust/`cargo` to compile Milestone 1).
 - **Qwen4-35B-A3B VRAM sizing**: `Qwen4-35B-A3B-Q4_K_M.gguf` exceeds 4 GiB VRAM, so on 4 GiB GPUs either reduce GPU offload layers (`$env:QWEN_NGL=8` or `0` for CPU offload) or point `QWEN_MODEL_PATH` to a smaller Q4 model that fits inside 4 GiB.
+
+## Live Telemetry & Remote Dashboard
+
+To give the remote laptop full access to its open desktop's default microphone, camera, and speakers while controlling and monitoring it from your main PC:
+
+1. Start the interactive desktop session on the remote host (runs `llama-server` and `python -m runtime.live` inside the logged-in desktop session):
+   ```powershell
+   ssh <remote-host> "powershell -NoProfile -ExecutionPolicy Bypass -File C:\path\to\LLMOS\scripts\launch_interactive_session.ps1"
+   ```
+2. Open the SSH tunnel from your main PC:
+   ```powershell
+   .\scripts\connect_dashboard.ps1 -RemoteHost <remote-host>
+   ```
+3. Open `http://127.0.0.1:8000` in your browser for live 1 Hz GPU power/VRAM telemetry, live event stream, webcam delta snapshots, mic/camera/speaker toggles, VAD barge-in stop button, interactive Gear 1 / Gear 2 prompt console, and SQLite memory inspection.
+4. To stop the remote session:
+   ```powershell
+   ssh <remote-host> "powershell -NoProfile -ExecutionPolicy Bypass -File C:\path\to\LLMOS\scripts\launch_interactive_session.ps1 -Stop"
+   ```

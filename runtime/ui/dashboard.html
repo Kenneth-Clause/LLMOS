@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>neuro-os — Live Telemetry & Remote Control</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --panel: #131822;
+      --border: #232b3a;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --ok: #3fb950;
+      --warn: #d29922;
+      --danger: #f85149;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 16px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .title { font-size: 1.25rem; font-weight: 700; letter-spacing: 0.02em; }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .badge {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: #1c2433;
+      border: 1px solid var(--border);
+    }
+    .badge.ok { color: var(--ok); border-color: rgba(63,185,80,0.4); }
+    .badge.warn { color: var(--warn); border-color: rgba(210,153,34,0.4); }
+    .badge.danger { color: var(--danger); border-color: rgba(248,81,73,0.4); }
+    button {
+      background: #1f2937;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: #1f6feb; border-color: #388bfd; }
+    button.danger { background: #9e2a2b; border-color: var(--danger); }
+    button.active { background: #1b4332; border-color: var(--ok); color: #b7f5c8; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 14px;
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .panel h2 {
+      margin: 0;
+      font-size: 0.95rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+    .metric {
+      background: #0e131b;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+    }
+    .metric .label { font-size: 0.72rem; color: var(--muted); }
+    .metric .val { font-size: 1.15rem; font-weight: 700; margin-top: 2px; }
+    .bar-wrap {
+      width: 100%;
+      height: 10px;
+      background: #0e131b;
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .bar-fill {
+      height: 100%;
+      background: var(--ok);
+      width: 0%;
+      transition: width 0.25s ease;
+    }
+    canvas {
+      width: 100%;
+      height: 110px;
+      background: #0e131b;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .frame-box {
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #0e131b;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+    .frame-box img { width: 100%; height: 100%; object-fit: cover; display: none; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    input[type="text"], textarea, select {
+      width: 100%;
+      background: #0e131b;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-family: inherit;
+      font-size: 0.9rem;
+    }
+    textarea { min-height: 70px; resize: vertical; }
+    .log-list {
+      max-height: 260px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 0.78rem;
+    }
+    .log-item {
+      background: #0e131b;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+    }
+    .log-kind { color: var(--accent); font-weight: 700; margin-right: 6px; }
+    .sal-bar {
+      height: 4px;
+      background: var(--accent);
+      border-radius: 2px;
+      margin-top: 4px;
+    }
+    .reply-box {
+      background: #0e131b;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      min-height: 54px;
+      white-space: pre-wrap;
+      font-size: 0.88rem;
+    }
+    label.chk { font-size: 0.82rem; color: var(--muted); display: inline-flex; gap: 5px; align-items: center; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <div class="title">neuro-os // Remote Laptop Control Plane</div>
+      <div id="gpuName" style="font-size:0.8rem;color:var(--muted);">Connecting to telemetry...</div>
+    </div>
+    <div class="badges">
+      <span id="wsBadge" class="badge warn">WS: connecting</span>
+      <span id="qwenBadge" class="badge warn">Qwen: checking</span>
+      <button class="danger" onclick="triggerBargeIn()">Barge-In / Stop Speaking</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <!-- GPU & Power Governor Telemetry -->
+    <section class="panel">
+      <h2>GPU Power & VRAM Telemetry</h2>
+      <div class="metrics">
+        <div class="metric">
+          <div class="label">Power (Cap 28.5/30W)</div>
+          <div id="powerVal" class="val">-- W</div>
+        </div>
+        <div class="metric">
+          <div class="label">VRAM Used</div>
+          <div id="vramVal" class="val">-- MiB</div>
+        </div>
+        <div class="metric">
+          <div class="label">Temp / Util</div>
+          <div id="tempVal" class="val">-- °C</div>
+        </div>
+      </div>
+      <div class="bar-wrap"><div id="powerBar" class="bar-fill"></div></div>
+      <canvas id="powerChart" width="520" height="110"></canvas>
+      <div id="audioInfo" style="font-size:0.78rem;color:var(--muted);">Audio: probing...</div>
+    </section>
+
+    <!-- Sensory Visibility & Hardware Toggles -->
+    <section class="panel">
+      <h2>Sensory Bus (Laptop Default Devices)</h2>
+      <div class="frame-box">
+        <img id="camImg" alt="Latest laptop camera frame" />
+        <span id="camPlaceholder">No frame captured yet</span>
+      </div>
+      <div class="row">
+        <button id="btnMic" onclick="toggleSensory('mic_enabled')">Mic: --</button>
+        <button id="btnCam" onclick="toggleSensory('camera_enabled')">Camera: --</button>
+        <button id="btnTts" onclick="toggleSensory('tts_enabled')">Speakers: --</button>
+        <button onclick="captureFrame()">Capture Frame</button>
+      </div>
+    </section>
+
+    <!-- Interactive Prompt & Speech Console -->
+    <section class="panel">
+      <h2>Interactive Console (PC → Laptop)</h2>
+      <textarea id="promptInput" placeholder="Speak or send a command to the laptop (Gear 1 reflex or Gear 2 Claude)..."></textarea>
+      <div class="row">
+        <label class="chk"><input type="checkbox" id="chkSpeak" checked /> Speak on laptop</label>
+        <label class="chk"><input type="checkbox" id="chkFrame" checked /> Attach camera frame</label>
+        <select id="gearSelect" style="width:auto;">
+          <option value="auto">Gear: Auto</option>
+          <option value="1">Force Gear 1 (Qwen)</option>
+          <option value="2">Force Gear 2 (Claude)</option>
+        </select>
+        <button class="primary" onclick="sendPrompt()">Send</button>
+      </div>
+      <div class="row">
+        <input id="directSpeakInput" type="text" placeholder="Say directly on laptop speakers..." style="flex:1;" />
+        <button onclick="speakDirect()">Speak</button>
+      </div>
+      <div id="replyBox" class="reply-box">Waiting for prompt...</div>
+    </section>
+
+    <!-- Memory Controls & Inspector -->
+    <section class="panel">
+      <h2>Memory & Decay Controls</h2>
+      <div class="row">
+        <input id="memQuery" type="text" placeholder="Search SQLite/vector memory..." style="flex:1;" />
+        <button onclick="loadMemory()">Search</button>
+        <button onclick="runDecay()">Decay Tick</button>
+        <button onclick="runSleep()">Sleep Job</button>
+      </div>
+      <div class="row">
+        <input id="factInput" type="text" placeholder="Pin a persistent fact..." style="flex:1;" />
+        <button onclick="pinFact()">Pin Fact</button>
+      </div>
+      <div id="memStats" style="font-size:0.78rem;color:var(--muted);">Facts: -- | Episodes: --</div>
+      <div id="memoryList" class="log-list"></div>
+    </section>
+
+    <!-- Live Event Stream -->
+    <section class="panel" style="grid-column: 1 / -1;">
+      <h2>Live Event Stream</h2>
+      <div id="eventList" class="log-list"></div>
+    </section>
+  </div>
+
+  <script>
+    const state = {
+      sensory: { mic_enabled: false, camera_enabled: false, tts_enabled: false },
+      powerHistory: []
+    };
+
+    function fmtTime(ts) {
+      return new Date(ts * 1000).toLocaleTimeString();
+    }
+
+    function updateGpu(gpu) {
+      if (!gpu) return;
+      document.getElementById("gpuName").textContent = gpu.available
+        ? `${gpu.gpu_name} | Polling 1 Hz`
+        : "GPU telemetry unavailable (nvidia-smi not found)";
+      document.getElementById("powerVal").textContent = `${gpu.power_watts.toFixed(1)} W`;
+      document.getElementById("vramVal").textContent = `${gpu.vram_used_mb} / ${gpu.vram_total_mb} MiB (${gpu.vram_pct}%)`;
+      document.getElementById("tempVal").textContent = `${gpu.temp_c}°C / ${gpu.gpu_util_pct}%`;
+
+      const pct = Math.min(100, (gpu.power_watts / 30.0) * 100);
+      const bar = document.getElementById("powerBar");
+      bar.style.width = `${pct.toFixed(1)}%`;
+      bar.style.background = gpu.power_watts >= 28.5 ? "var(--danger)" : (gpu.power_watts >= 24 ? "var(--warn)" : "var(--ok)");
+
+      if (gpu.available) {
+        state.powerHistory.push(gpu.power_watts);
+        if (state.powerHistory.length > 120) state.powerHistory.shift();
+        drawPowerChart();
+      }
+    }
+
+    function drawPowerChart() {
+      const c = document.getElementById("powerChart");
+      const ctx = c.getContext("2d");
+      const w = c.width, h = c.height;
+      ctx.clearRect(0, 0, w, h);
+
+      const maxW = Math.max(35, ...state.powerHistory, 30);
+      // 28.5W ceiling dashed line
+      const ceilY = h - (28.5 / maxW) * (h - 14) - 7;
+      ctx.save();
+      ctx.strokeStyle = "rgba(248, 81, 73, 0.7)";
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(0, ceilY);
+      ctx.lineTo(w, ceilY);
+      ctx.stroke();
+      ctx.restore();
+
+      if (state.powerHistory.length < 2) return;
+      ctx.strokeStyle = "#58a6ff";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      state.powerHistory.forEach((pw, idx) => {
+        const x = (idx / Math.max(1, state.powerHistory.length - 1)) * w;
+        const y = h - (pw / maxW) * (h - 14) - 7;
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+    }
+
+    function updateSensoryButtons(s) {
+      if (!s) return;
+      state.sensory = { ...state.sensory, ...s };
+      const map = [
+        ["btnMic", "Mic", s.mic_enabled],
+        ["btnCam", "Camera", s.camera_enabled],
+        ["btnTts", "Speakers", s.tts_enabled],
+      ];
+      for (const [id, label, on] of map) {
+        const el = document.getElementById(id);
+        el.textContent = `${label}: ${on ? "ON" : "OFF"}`;
+        el.className = on ? "active" : "";
+      }
+    }
+
+    function updateAudio(a) {
+      if (!a) return;
+      const el = document.getElementById("audioInfo");
+      el.textContent = a.available
+        ? `Audio: ${a.device_count} devices | In=${a.default_input_name || a.default_input} | Out=${a.default_output_name || a.default_output}`
+        : `Audio unavailable: ${a.error || "sounddevice not installed"}`;
+    }
+
+    function appendEvent(ev) {
+      const list = document.getElementById("eventList");
+      const div = document.createElement("div");
+      div.className = "log-item";
+      div.innerHTML = `<span class="log-kind">[${ev.kind}]</span><span>${fmtTime(ev.timestamp)} — ${escapeHtml(ev.message)}</span>`;
+      list.prepend(div);
+      while (list.children.length > 80) list.removeChild(list.lastChild);
+      if (ev.kind === "eyes.delta" || ev.kind === "eyes.snapshot") {
+        refreshFrameImage();
+      }
+      if (ev.kind === "memory.decay" || ev.kind === "router.outcome") {
+        loadMemory();
+      }
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    function refreshFrameImage() {
+      const img = document.getElementById("camImg");
+      const ph = document.getElementById("camPlaceholder");
+      img.onload = () => { img.style.display = "block"; ph.style.display = "none"; };
+      img.onerror = () => { img.style.display = "none"; ph.style.display = "inline"; };
+      img.src = `/sensory/frame.jpg?ts=${Date.now()}`;
+    }
+
+    async function captureFrame() {
+      await fetch("/sensory/snapshot", { method: "POST" });
+      refreshFrameImage();
+    }
+
+    async function toggleSensory(field) {
+      const body = {};
+      body[field] = !state.sensory[field];
+      const res = await fetch("/control/sensory", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      updateSensoryButtons(data);
+    }
+
+    async function triggerBargeIn() {
+      await fetch("/control/barge-in", { method: "POST" });
+    }
+
+    async function sendPrompt() {
+      const text = document.getElementById("promptInput").value.trim();
+      if (!text) return;
+      const speak = document.getElementById("chkSpeak").checked;
+      const attach_frame = document.getElementById("chkFrame").checked;
+      const gearVal = document.getElementById("gearSelect").value;
+      const force_gear = gearVal === "auto" ? null : parseInt(gearVal, 10);
+      document.getElementById("replyBox").textContent = "Routing...";
+      const res = await fetch("/reflex", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, source: "dashboard", speak, attach_frame, force_gear, await_escalation: true }),
+      });
+      const data = await res.json();
+      const out = data.escalation_response || data.reflex_response || "(no response)";
+      document.getElementById("replyBox").textContent = `[Gear ${data.gear} | sal=${data.salience.toFixed(2)} | ${data.reason}]\n${out}`;
+      loadMemory();
+    }
+
+    async function speakDirect() {
+      const input = document.getElementById("directSpeakInput");
+      const text = input.value.trim();
+      if (!text) return;
+      await fetch("/control/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      input.value = "";
+    }
+
+    async function runDecay() {
+      await fetch("/memory/decay", { method: "POST" });
+      await loadMemory();
+    }
+
+    async function runSleep() {
+      const res = await fetch("/sleep", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ lookback_hours: 24, min_salience: 0.6, dry_run: false }),
+      });
+      const data = await res.json();
+      document.getElementById("replyBox").textContent = `Sleep job: ${JSON.stringify(data)}`;
+      await loadMemory();
+    }
+
+    async function pinFact() {
+      const input = document.getElementById("factInput");
+      const content = input.value.trim();
+      if (!content) return;
+      await fetch("/memory/events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source: "dashboard", content, salience: 0.95, pinned: true, as_fact: true }),
+      });
+      input.value = "";
+      await loadMemory();
+    }
+
+    async function loadMemory() {
+      const q = document.getElementById("memQuery").value.trim();
+      const url = q ? `/memory/list?q=${encodeURIComponent(q)}&limit=25` : "/memory/list?limit=25";
+      const res = await fetch(url);
+      const data = await res.json();
+      if (data.stats) {
+        document.getElementById("memStats").textContent =
+          `Facts: ${data.stats.facts} (Pinned: ${data.stats.pinned_facts}) | Episodes: ${data.stats.episodes} | Embeddings: ${data.stats.embeddings}`;
+      }
+      const box = document.getElementById("memoryList");
+      box.innerHTML = "";
+      const items = [...(data.facts || []), ...(data.episodes || [])];
+      for (const item of items.slice(0, 30)) {
+        const div = document.createElement("div");
+        div.className = "log-item";
+        const tag = item.item_type === "fact" ? (item.pinned ? "PINNED FACT" : "FACT") : `EP:${item.source || "sys"}`;
+        div.innerHTML = `<div><span class="log-kind">[${tag}]</span>sal=${item.salience.toFixed(2)} — ${escapeHtml(item.content)}</div><div class="sal-bar" style="width:${Math.round(item.salience * 100)}%"></div>`;
+        box.appendChild(div);
+      }
+    }
+
+    function connectWs() {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      const ws = new WebSocket(`${proto}://${location.host}/ws/telemetry`);
+      const badge = document.getElementById("wsBadge");
+      ws.onopen = () => {
+        badge.textContent = "WS: live";
+        badge.className = "badge ok";
+      };
+      ws.onclose = () => {
+        badge.textContent = "WS: reconnecting";
+        badge.className = "badge warn";
+        setTimeout(connectWs, 1500);
+      };
+      ws.onmessage = (msg) => {
+        const payload = JSON.parse(msg.data);
+        if (payload.type === "snapshot") {
+          state.powerHistory = (payload.gpu_history || []).map(p => p.w);
+          updateGpu(payload.gpu);
+          updateSensoryButtons(payload.sensory);
+          updateAudio(payload.audio);
+          const qb = document.getElementById("qwenBadge");
+          qb.textContent = payload.qwen_healthy ? "Qwen: online" : "Qwen: offline";
+          qb.className = payload.qwen_healthy ? "badge ok" : "badge danger";
+          (payload.events || []).forEach(appendEvent);
+          refreshFrameImage();
+          loadMemory();
+        } else if (payload.type === "gpu") {
+          updateGpu(payload.gpu);
+        } else if (payload.type === "event") {
+          appendEvent(payload);
+        }
+      };
+    }
+
+    connectWs();
+  </script>
+</body>
+</html>

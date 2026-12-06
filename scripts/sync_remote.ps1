@@ -47,6 +47,7 @@ try {
         --exclude="*.gguf" `
         --exclude="bin" `
         --exclude="models" `
+        --exclude="data" `
         --exclude=".git" `
         -cf $LocalArchive .
 

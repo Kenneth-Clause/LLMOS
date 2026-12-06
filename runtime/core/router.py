@@ -99,8 +99,15 @@ class SalienceRouter:
         frame_jpeg: bytes | None = None,
         speak: bool = True,
         await_escalation: bool = False,
+        force_gear: Gear | None = None,
     ) -> RouterOutcome:
         decision = await self.classify(text)
+        if force_gear is not None and decision.gear != force_gear:
+            decision = RoutingDecision(
+                gear=force_gear,
+                salience=max(decision.salience, 0.85 if force_gear == Gear.GEAR_2_CLAUDE else 0.55),
+                reason=f"forced-gear-{int(force_gear)}",
+            )
         memory_rows = self.memory_store.search(text, limit=5, min_salience=0.15)
         for row in memory_rows:
             self.memory_store.touch(row.item_type, row.item_id, salience_boost=0.04)
