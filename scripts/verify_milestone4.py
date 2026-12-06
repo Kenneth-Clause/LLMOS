@@ -45,7 +45,7 @@ def _mock_claude_handler(request: httpx.Request) -> httpx.Response:
     return httpx.Response(
         200,
         json={
-            "model": "claude-sonnet-4-20250514",
+            "model": "claude-sonnet-5-5",
             "content": [{"type": "text", "text": "Gear 2 escalation complete: VMM eviction plan generated."}],
         },
     )

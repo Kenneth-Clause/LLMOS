@@ -15,7 +15,7 @@ from runtime.memory.vector_store import MemoryRecord, MemoryStore
 @dataclass(slots=True)
 class ClaudeConfig:
     api_key: str = ""
-    model: str = "claude-sonnet-4-20250514"
+    model: str = "claude-sonnet-5-5"
     api_url: str = "https://api.anthropic.com/v1/messages"
     anthropic_version: str = "2023-06-01"
     max_tokens: int = 2048
@@ -25,7 +25,7 @@ class ClaudeConfig:
     def from_env(cls) -> ClaudeConfig:
         return cls(
             api_key=os.getenv("ANTHROPIC_API_KEY", ""),
-            model=os.getenv("CLAUDE_MODEL", "claude-sonnet-4-20250514"),
+            model=os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5"),
         )
 
 

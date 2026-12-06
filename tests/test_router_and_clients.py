@@ -73,7 +73,7 @@ def test_router_gear1_and_gear2_escalation(tmp_path: Path) -> None:
         return httpx.Response(
             200,
             json={
-                "model": "claude-sonnet-4-20250514",
+                "model": "claude-sonnet-5-5",
                 "content": [{"type": "text", "text": "Refactored VMM allocator plan."}],
             },
         )
